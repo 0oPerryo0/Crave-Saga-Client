@@ -179,8 +179,9 @@ jobs:
           cp config.ini package.json package-lock.json "$STAGE/"
           mkdir -p "$STAGE/cache"
 
-          (cd "$STAGE" && npm ci --omit=dev --no-audit --no-fund)
+          (cd "$STAGE" && npm ci --omit=dev --no-bin-links --no-audit --no-fund)
           rm -f "$STAGE/package-lock.json"
+          rm -rf "$STAGE/node_modules/.bin"
           find "$STAGE/node_modules" -maxdepth 1 -type d -empty -delete
 
           diff -rq app "$STAGE/app"
@@ -237,10 +238,15 @@ jobs:
           STAGE="$RUNNER_TEMP/release-stage"
           ZIP_PATH="$RUNNER_TEMP/CraveSaga-win64.zip"
 
-          test -z "$(find "$STAGE" -type l)"
+          SYMLINKS=$(find "$STAGE" -type l)
+          if [ -n "$SYMLINKS" ]; then
+            echo "Unexpected symlinks in stage:" >&2
+            echo "$SYMLINKS" >&2
+            exit 1
+          fi
           rm -f "$ZIP_PATH"
           (cd "$STAGE" && zip -r -q "$ZIP_PATH" .)
-          unzip -t "$ZIP_PATH" | tail -n 5
+          unzip -tq "$ZIP_PATH"
 
           ZIP_PATH="$ZIP_PATH" python3 - <<'PY'
           import os, zipfile
