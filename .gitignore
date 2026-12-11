@@ -1,6 +1,10 @@
 *
 !app
 !app/**/*
+!.github
+!.github/**/*
+!tests
+!tests/**/*
 !.gitignore
 !.prettierrc
 !package.json

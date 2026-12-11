@@ -142,11 +142,24 @@
       <span class="type-text">(NSFW)</span>
     </button>
     <script>
+      try {
+        nw.Window.get().zoomLevel = 0;
+      } catch {}
+
       nw.global.selector = window.location.href;
       nw.global.localStorage = localStorage;
 
       const url = new URL(window.location.href);
-      const reselect = url.searchParams.get('reselect') || !localStorage.getItem('success');
+      const reselect =
+        url.searchParams.get('reselect') ||
+        (!localStorage.getItem('success') && !nw.global.getProviderSuccess?.());
+
+      function resetProviderSuccess() {
+        localStorage.removeItem('success');
+        try {
+          nw.global.setProviderSuccess?.(false);
+        } catch {}
+      }
 
       const erolabUrls = [
         'www.ero-labs.com',
@@ -182,7 +195,8 @@
             erolabsUrl = erolabUrls[0];
           }
           localStorage.setItem('erolabsUrl', erolabsUrl);
-          customItem.label = erolabsSelectedBuiltin ? 'Custom' : `Custom: ${erolabsUrl}`;
+          customItem.label =
+            erolabUrls.indexOf(erolabsUrl) !== -1 ? 'Custom' : `Custom: ${erolabsUrl}`;
         },
       });
       menu.append(customItem);
@@ -220,13 +234,13 @@
         nw.global.cookieHosts = [erolabsUrl];
         nw.global.entryUrl = `https://${erolabsUrl}/game.html?id=47`;
         localStorage.setItem('defaultProvider', 'erolabs');
-        localStorage.removeItem('success');
+        resetProviderSuccess();
         window.location.href = nw.global.entryUrl;
       }
 
       function johrenSfw() {
         nw.global.provider = 'Crave Saga (Johren)';
-        nw.global.loginRegex = /login\.html/;
+        nw.global.loginRegex = [/login\.html/, /\/login(?:\/|\?|$)/];
         nw.global.pageRegex = /cravesaga-en\/play/;
         nw.global.wrapperRegex = [/osapi\.johren\.net/];
         nw.global.gameRegex = [/https:\/\/johren-client-en\.g\.cravesaga\.johren\.games/];
@@ -234,13 +248,13 @@
         nw.global.entryUrl = 'https://www.johren.net/games/cravesaga-en/play';
         nw.global.langs = null;
         localStorage.setItem('defaultProvider', 'johrenSfw');
-        localStorage.removeItem('success');
+        resetProviderSuccess();
         window.location.href = nw.global.entryUrl;
       }
 
       function johrenNsfw() {
         nw.global.provider = 'Crave Saga X (Johren)';
-        nw.global.loginRegex = /login\.html/;
+        nw.global.loginRegex = [/login\.html/, /\/login(?:\/|\?|$)/];
         nw.global.pageRegex = /cravesagax-en\/play/;
         nw.global.wrapperRegex = [/osapi\.johren\.net/];
         nw.global.gameRegex = [/https:\/\/johren-client-en\.r\.cravesaga\.johren\.games/];
@@ -248,7 +262,7 @@
         nw.global.entryUrl = 'https://www.johren.games/games/cravesagax-en/play';
         nw.global.langs = null;
         localStorage.setItem('defaultProvider', 'johrenNsfw');
-        localStorage.removeItem('success');
+        resetProviderSuccess();
         window.location.href = nw.global.entryUrl;
       }
 
@@ -262,7 +276,7 @@
         nw.global.entryUrl = 'https://www.nutaku.com/games/crave-saga/play/';
         nw.global.langs = null;
         localStorage.setItem('defaultProvider', 'nutakuCom');
-        localStorage.removeItem('success');
+        resetProviderSuccess();
         window.location.href = nw.global.entryUrl;
       }
 
@@ -276,7 +290,7 @@
         nw.global.entryUrl = 'https://www.nutaku.net/games/crave-saga-x/play/';
         nw.global.langs = null;
         localStorage.setItem('defaultProvider', 'nutakuNet');
-        localStorage.removeItem('success');
+        resetProviderSuccess();
         window.location.href = nw.global.entryUrl;
       }
 
@@ -284,13 +298,16 @@
         nw.global.provider = 'Crave Saga (DMM)';
         nw.global.loginRegex = /service\/login/;
         nw.global.pageRegex = /(play|game)\/cravesaga/; // Updated to handle both old and new paths 21/1/2025
-        nw.global.wrapperRegex = [/osapi\.dmm\.com/];
-        nw.global.gameRegex = [/https:\/\/gg-client-w\.crave-saga\.net/]; 
+        nw.global.wrapperRegex = [/osapi\.(?:[a-z0-9-]+\.)*dmm\.com/i];
+        nw.global.gameRegex = [
+          /https:\/\/gg-client-w\.crave-saga\.net/,
+          /https:\/\/gg-dmm-gadgets\.crave-saga\.net/,
+        ];
         nw.global.cookieHosts = ['www.dmm.com', 'dmm.com'];
         nw.global.entryUrl = 'https://play.games.dmm.com/game/cravesaga/';
         nw.global.langs = null;
         localStorage.setItem('defaultProvider', 'dmm');
-        localStorage.removeItem('success');
+        resetProviderSuccess();
         window.location.href = nw.global.entryUrl;
       }
 
@@ -298,13 +315,16 @@
         nw.global.provider = 'Crave Saga X (FANZA GAMES)';
         nw.global.loginRegex = /service\/login/;
         nw.global.pageRegex = /(play|game)\/cravesagax/; // Updated to handle both old and new paths 21/1/2025
-        nw.global.wrapperRegex = [/osapi\.dmm\.com/];
-        nw.global.gameRegex = [/https:\/\/gg-client-r\.crave-saga\.net/];
+        nw.global.wrapperRegex = [/osapi\.(?:[a-z0-9-]+\.)*dmm\.com/i];
+        nw.global.gameRegex = [
+          /https:\/\/gg-client-r\.crave-saga\.net/,
+          /https:\/\/gg-dmm-gadgets\.crave-saga\.net/,
+        ];
         nw.global.cookieHosts = ['www.dmm.co.jp', 'dmm.co.jp'];
         nw.global.entryUrl = 'https://play.games.dmm.co.jp/game/cravesagax';
         nw.global.langs = null;
         localStorage.setItem('defaultProvider', 'fanza');
-        localStorage.removeItem('success');
+        resetProviderSuccess();
         window.location.href = nw.global.entryUrl;
       }
 
