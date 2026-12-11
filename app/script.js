@@ -16,13 +16,16 @@ const msgpack = anyNW.global.msgpack;
 // Main
 //=============================
 (function () {
-  if (!process) return;
+  if (typeof process === 'undefined' || !process) return;
 
   const isDev = process.versions['nw-flavor'] === 'sdk';
   // @ts-ignore
-  anyNW.global.iconPath = isDev ? './release/app/icon.png' : './app/icon.png';
+  if (!anyNW.global.iconPath) {
+    // @ts-ignore
+    anyNW.global.iconPath = './app/icon.png';
+  }
   // @ts-ignore
-  const config = anyNW.global.config;
+  const config = anyNW.global.config || {};
 
   let resizing = false;
 
@@ -115,14 +118,30 @@ const msgpack = anyNW.global.msgpack;
     }
   };
 
+  function resetWindowZoom() {
+    try {
+      const win = anyNW.Window.get(null);
+      if (win && (win.zoomLevel || 0) !== 0) {
+        win.zoomLevel = 0;
+      }
+    } catch {}
+  }
+
   function changeProvider() {
+    resetWindowZoom();
     const selectorUrl = anyNW.global.selector;
     // append reselect=1 search params
     const url = new URL(selectorUrl);
     url.searchParams.set('reselect', '1');
 
     // @ts-ignore
-    chrome.tabs.update(anyNW.Window.get(null).cWindow.tabs[0].id, { url: url.href });
+    const tabId = anyNW.Window.get(null)?.cWindow?.tabs?.[0]?.id;
+    if (typeof chrome !== 'undefined' && chrome?.tabs?.update && tabId != null) {
+      // @ts-ignore
+      chrome.tabs.update(tabId, { url: url.href });
+    } else {
+      window.location.href = url.href;
+    }
   }
 
   function checkRegex(url, r) {
@@ -142,28 +161,17 @@ const msgpack = anyNW.global.msgpack;
   // Login Page
   //=============================
   function processLoginPage() {
-    chrome.privacy.services.passwordSavingEnabled.get({}, function (details) {
-      if (details.levelOfControl === 'controllable_by_this_extension') {
-        chrome.privacy.services.passwordSavingEnabled.set({ value: false }, function () {
-          if (chrome.runtime.lastError === undefined) console.log('Disabled password manager');
-          else console.log(chrome.runtime.lastError);
-        });
-      }
-    });
-  }
-
-  //=============================
-  // Login Page
-  //=============================
-  function processLoginPage() {
-    chrome.privacy.services.passwordSavingEnabled.get({}, function (details) {
-      if (details.levelOfControl === 'controllable_by_this_extension') {
-        chrome.privacy.services.passwordSavingEnabled.set({ value: false }, function () {
-          if (chrome.runtime.lastError === undefined) console.log('Disabled password manager');
-          else console.log(chrome.runtime.lastError);
-        });
-      }
-    });
+    try {
+      if (!chrome?.privacy?.services?.passwordSavingEnabled) return;
+      chrome.privacy.services.passwordSavingEnabled.get({}, function (details) {
+        if (details?.levelOfControl === 'controllable_by_this_extension') {
+          chrome.privacy.services.passwordSavingEnabled.set({ value: false }, function () {
+            if (chrome.runtime.lastError === undefined) console.log('Disabled password manager');
+            else console.log(chrome.runtime.lastError);
+          });
+        }
+      });
+    } catch {}
   }
 
   //=============================
@@ -1100,8 +1108,12 @@ const msgpack = anyNW.global.msgpack;
       }
     });
 
+    let resetZoomHandler = () => resetWindowZoom();
+    const resetZoomItem = itemMod('ctrl', '0', 'Reset zoom', () => resetZoomHandler());
+
     const dataMenu = new anyNW.Menu();
     dataMenu.append(reloadItem);
+    dataMenu.append(resetZoomItem);
     dataMenu.append(separator);
     dataMenu.append(clearCacheItem);
     dataMenu.append(logoutItem);
@@ -1301,7 +1313,12 @@ const msgpack = anyNW.global.msgpack;
       }
 
       const rect = gameCanvas.getClientRects()[0];
-      const visibleRect = cc.view._visibleRect;
+      const visibleRect = cc?.view?._visibleRect;
+      if (!rect || !visibleRect) {
+        menu.popup(ev.x, ev.y);
+        return false;
+      }
+
       const mousePosition = {
         x: ((ev.clientX - rect.left) / rect.width) * visibleRect.width,
         y: ((rect.height - (ev.clientY - rect.top)) / rect.height) * visibleRect.height,
@@ -1361,6 +1378,9 @@ const msgpack = anyNW.global.msgpack;
       } else if (ev.key === 'F12') {
         ev.preventDefault();
         screenshot();
+      } else if (ev.key === '0' && ev.ctrlKey) {
+        ev.preventDefault();
+        resetZoomHandler();
       } else if (ev.key === 'r' && ev.ctrlKey) {
         anyNW.Window.get(null).reload();
       } else if (ev.key === 'R' && ev.ctrlKey) {
@@ -1397,20 +1417,265 @@ const msgpack = anyNW.global.msgpack;
       gameCanvas.addEventListener('mousedown', rightClickDisabler);
       gameCanvas.addEventListener('mouseup', rightClickDisabler);
 
-      const updateZoom = () => {
-        var zoom = Math.pow(1.2, win.zoomLevel);
-        const innerWidth = window.innerWidth * zoom;
-        const innerHeight = window.innerHeight * zoom;
-        const gameWidth = parseInt(gameCanvas.style.width);
-        const gameHeight = parseInt(gameCanvas.style.height);
-        const widthZoom = innerWidth / gameWidth;
-        const heightZoom = innerHeight / gameHeight;
-        const zoomLevel = Math.log(Math.min(widthZoom, heightZoom)) / Math.log(1.2);
-        if (isNaN(zoomLevel) && !isFinite(zoomLevel)) return;
+      const ZOOM_BASE = 1.2;
+      const LOG_ZOOM_BASE = Math.log(ZOOM_BASE);
+      const MIN_ZOOM_FACTOR = 0.25;
+      const MAX_ZOOM_FACTOR = 5.0;
+      const MIN_ZOOM_LEVEL = Math.log(MIN_ZOOM_FACTOR) / LOG_ZOOM_BASE;
+      const MAX_ZOOM_LEVEL = Math.log(MAX_ZOOM_FACTOR) / LOG_ZOOM_BASE;
+      const ZOOM_EPSILON = 0.01;
 
-        win.zoomLevel = zoomLevel;
+      const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+      const parsePxValue = value => {
+        if (typeof value !== 'string') return null;
+        const match = value.match(/^\s*(\d+(?:\.\d+)?)px\s*$/i);
+        if (!match) return null;
+        const parsed = parseFloat(match[1]);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+      };
+
+      const isViewportRelativeValue = value => {
+        if (typeof value !== 'string') return false;
+        return /^\s*\d+(?:\.\d+)?(%|vw|vh|vmin|vmax)\s*$/i.test(value);
+      };
+
+      const getGameCanvasSize = () => {
+        const styleWidth = gameCanvas.style.width;
+        const styleHeight = gameCanvas.style.height;
+        const widthPx = parsePxValue(styleWidth);
+        const heightPx = parsePxValue(styleHeight);
+
+        if (widthPx !== null && heightPx !== null) {
+          return { width: widthPx, height: heightPx, responsive: false };
+        }
+
+        if (isViewportRelativeValue(styleWidth) || isViewportRelativeValue(styleHeight)) {
+          const divWidth = gameDiv ? parsePxValue(gameDiv.style.width) : null;
+          const divHeight = gameDiv ? parsePxValue(gameDiv.style.height) : null;
+          if (divWidth !== null && divHeight !== null) {
+            return { width: divWidth, height: divHeight, responsive: false };
+          }
+          return { width: 0, height: 0, responsive: true };
+        }
+
+        return null;
+      };
+
+      let fallbackBaseDpr = null;
+      let useScreenScale = false;
+      let responsiveCanvasDetected = false;
+      let lastAppliedZoomFactor = 1;
+      let lastFixedCanvasSize = null;
+      let awaitingZoomReset = false;
+      let screenInited = false;
+
+      const hasForceScaleFlag = (() => {
+        try {
+          const argv = [
+            ...(anyNW?.App?.fullArgv || []),
+            ...(anyNW?.App?.argv || []),
+            ...(typeof process !== 'undefined' && Array.isArray(process.argv) ? process.argv : []),
+          ];
+          return argv.some(a => typeof a === 'string' && a.startsWith('--force-device-scale-factor'));
+        } catch {
+          return false;
+        }
+      })();
+
+      const getScreenScaleFactor = () => {
+        try {
+          const screenApi = anyNW?.Screen;
+          if (!screenApi) return null;
+          if (typeof screenApi.Init === 'function' && !screenInited) {
+            screenApi.Init();
+            screenInited = true;
+          }
+          const screens = screenApi.screens;
+          if (!Array.isArray(screens) || screens.length === 0) return null;
+          const cx = (win.x ?? 0) + (win.width ?? window.outerWidth ?? 0) / 2;
+          const cy = (win.y ?? 0) + (win.height ?? window.outerHeight ?? 0) / 2;
+          const matched =
+            screens.find(s => {
+              const b = s?.bounds;
+              return b && cx >= b.x && cx < b.x + b.width && cy >= b.y && cy < b.y + b.height;
+            }) || screens[0];
+          const sf = matched?.scaleFactor;
+          return typeof sf === 'number' && Number.isFinite(sf) && sf > 0 ? sf : null;
+        } catch {
+          return null;
+        }
+      };
+
+      const calibrateBaseDprIfUnzoomed = (forceFallback = false) => {
+        const dpr = window.devicePixelRatio;
+        if (!(typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0)) return false;
+        if (Math.abs(win.zoomLevel || 0) <= ZOOM_EPSILON) {
+          const sf = getScreenScaleFactor();
+          if (sf && Math.abs(sf - dpr) > 0.05) {
+            if (!hasForceScaleFlag) {
+              if (!forceFallback && awaitingZoomReset) {
+                return false;
+              }
+              if (forceFallback) {
+                fallbackBaseDpr = sf;
+                useScreenScale = true;
+                return true;
+              }
+            }
+            if (fallbackBaseDpr === null) {
+              fallbackBaseDpr = dpr;
+              useScreenScale = false;
+            }
+            return true;
+          }
+          fallbackBaseDpr = dpr;
+          useScreenScale = Boolean(sf);
+          return true;
+        }
+        return false;
+      };
+
+      const getBaseDpr = () => {
+        if (useScreenScale) {
+          const sf = getScreenScaleFactor();
+          if (sf) return sf;
+        }
+        if (fallbackBaseDpr) return fallbackBaseDpr;
+        const sf = getScreenScaleFactor();
+        if (sf) return sf;
+        return window.devicePixelRatio &&
+          Number.isFinite(window.devicePixelRatio) &&
+          window.devicePixelRatio > 0
+          ? window.devicePixelRatio
+          : 1;
+      };
+
+      const updateZoom = () => {
+        if (awaitingZoomReset) return;
+
+        if (responsiveCanvasDetected) {
+          if (Math.abs(win.zoomLevel || 0) > ZOOM_EPSILON) {
+            win.zoomLevel = 0;
+          }
+          if (gameDiv) {
+            gameDiv.style.top = '0px';
+          }
+          return;
+        }
+
+        const canvasSize = getGameCanvasSize();
+        if (!canvasSize) return;
+
+        if (canvasSize.responsive) {
+          lastAppliedZoomFactor = 1;
+          if (Math.abs(win.zoomLevel || 0) > ZOOM_EPSILON) {
+            win.zoomLevel = 0;
+          }
+          if (gameDiv) {
+            gameDiv.style.top = '0px';
+          }
+          return;
+        }
+
+        const gameWidth = canvasSize.width;
+        const gameHeight = canvasSize.height;
+        if (
+          !Number.isFinite(gameWidth) ||
+          !Number.isFinite(gameHeight) ||
+          gameWidth <= 0 ||
+          gameHeight <= 0
+        ) {
+          return;
+        }
+
+        if (window.innerWidth <= 0 || window.innerHeight <= 0) {
+          return;
+        }
+
+        if (
+          lastAppliedZoomFactor > 1.05 &&
+          lastFixedCanvasSize &&
+          gameWidth < lastFixedCanvasSize.width * 0.95 &&
+          gameHeight < lastFixedCanvasSize.height * 0.95
+        ) {
+          const prevAspect = lastFixedCanvasSize.width / lastFixedCanvasSize.height;
+          const nextAspect = gameWidth / gameHeight;
+          const aspectDiff = Math.abs(prevAspect - nextAspect) / prevAspect;
+          if (
+            aspectDiff <= 0.05 &&
+            gameWidth <= window.innerWidth + 2 &&
+            gameHeight <= window.innerHeight + 2
+          ) {
+            responsiveCanvasDetected = true;
+            lastAppliedZoomFactor = 1;
+            if (Math.abs(win.zoomLevel || 0) > ZOOM_EPSILON) {
+              win.zoomLevel = 0;
+            }
+            if (gameDiv) {
+              gameDiv.style.top = '0px';
+            }
+            console.log('[CSC] Responsive canvas detected; resetting zoom to 100%.');
+            return;
+          }
+        }
+
+        const dpr = window.devicePixelRatio;
+        const appliedZoom =
+          typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0
+            ? clamp(dpr / getBaseDpr(), MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR)
+            : clamp(Math.pow(ZOOM_BASE, win.zoomLevel || 0), MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+
+        const unzoomedWidth = window.innerWidth * appliedZoom;
+        const unzoomedHeight = window.innerHeight * appliedZoom;
+        if (
+          !Number.isFinite(unzoomedWidth) ||
+          !Number.isFinite(unzoomedHeight) ||
+          unzoomedWidth <= 0 ||
+          unzoomedHeight <= 0
+        ) {
+          return;
+        }
+
+        const appliedZoomLevel = Math.log(appliedZoom) / LOG_ZOOM_BASE;
+        const slackTolerance = Math.max(2, 1 / appliedZoom + 1);
+        const alreadyOptimal =
+          Math.abs((win.zoomLevel || 0) - appliedZoomLevel) <= ZOOM_EPSILON &&
+          window.innerWidth >= gameWidth &&
+          window.innerHeight >= gameHeight &&
+          (window.innerWidth - gameWidth <= slackTolerance ||
+            window.innerHeight - gameHeight <= slackTolerance);
+
+        lastFixedCanvasSize = { width: gameWidth, height: gameHeight };
+
+        if (alreadyOptimal) {
+          lastAppliedZoomFactor = appliedZoom;
+          if (gameDiv) {
+            gameDiv.style.top = `${Math.max(0, (window.innerHeight - gameHeight) / 2.0)}px`;
+          }
+          return;
+        }
+
+        const safeWidth = unzoomedWidth > 2 ? unzoomedWidth - 1 : unzoomedWidth;
+        const safeHeight = unzoomedHeight > 2 ? unzoomedHeight - 1 : unzoomedHeight;
+        const rawZoom = Math.min(safeWidth / gameWidth, safeHeight / gameHeight);
+        if (!Number.isFinite(rawZoom) || rawZoom <= 0) return;
+
+        const clampedZoom = clamp(rawZoom, MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+        const targetZoomLevel = clamp(
+          Math.log(clampedZoom) / LOG_ZOOM_BASE,
+          MIN_ZOOM_LEVEL,
+          MAX_ZOOM_LEVEL
+        );
+        if (!Number.isFinite(targetZoomLevel)) return;
+
+        lastAppliedZoomFactor = clampedZoom;
+        if (Math.abs((win.zoomLevel || 0) - targetZoomLevel) > ZOOM_EPSILON) {
+          win.zoomLevel = targetZoomLevel;
+        }
+
         if (gameDiv) {
-          gameDiv.style.top = (window.innerHeight - gameHeight) / 2.0 + 'px';
+          gameDiv.style.top = `${Math.max(0, (unzoomedHeight / clampedZoom - gameHeight) / 2.0)}px`;
         }
       };
 
@@ -1418,19 +1683,47 @@ const msgpack = anyNW.global.msgpack;
         cc?.view?._resizeEvent(true);
       };
 
-      let lastCanvasWidth = parseInt(gameCanvas.style.width);
+      const getTrackedCanvasDimensions = () => {
+        const size = getGameCanvasSize();
+        if (size) {
+          return {
+            width: size.responsive ? -1 : size.width,
+            height: size.responsive ? -1 : size.height,
+          };
+        }
+        return {
+          width: gameCanvas.style.width || '',
+          height: gameCanvas.style.height || '',
+        };
+      };
 
-      const canvasChangeDetector = new MutationObserver(callback => {
-        const currentCanvasWidth = parseInt(gameCanvas.style.width);
+      let lastCanvasSize = getTrackedCanvasDimensions();
+      let canvasResizeTimeout = null;
+      const scheduleUpdateCanvas = () => {
+        if (canvasResizeTimeout) {
+          clearTimeout(canvasResizeTimeout);
+        }
+        canvasResizeTimeout = setTimeout(() => {
+          canvasResizeTimeout = null;
+          updateCanvas();
+        }, 100);
+      };
 
-        if (lastCanvasWidth === currentCanvasWidth) {
+      const canvasChangeDetector = new MutationObserver(() => {
+        const currentCanvasSize = getTrackedCanvasDimensions();
+        if (
+          lastCanvasSize.width === currentCanvasSize.width &&
+          lastCanvasSize.height === currentCanvasSize.height
+        ) {
           return;
         }
 
         console.log('[CSC] Canvas Change Detected. Rescaling.');
-        lastCanvasWidth = parseInt(gameCanvas.style.width);
+        lastCanvasSize = currentCanvasSize;
         updateZoom();
-        updateCanvas();
+        if (!responsiveCanvasDetected) {
+          scheduleUpdateCanvas();
+        }
       });
 
       let resizeTimeout = null;
@@ -1439,15 +1732,77 @@ const msgpack = anyNW.global.msgpack;
           clearTimeout(resizeTimeout);
         }
         resizeTimeout = setTimeout(() => {
-          updateCanvas();
+          if (!responsiveCanvasDetected) {
+            updateCanvas();
+          }
           resizeTimeout = null;
           resizing = false;
         }, 100);
         resizing = true;
+        if (awaitingZoomReset) {
+          const calibrated = calibrateBaseDprIfUnzoomed(false);
+          if (calibrated) {
+            awaitingZoomReset = false;
+          } else {
+            return;
+          }
+        } else {
+          calibrateBaseDprIfUnzoomed();
+        }
         updateZoom();
       });
-      canvasChangeDetector.observe(gameCanvas, { attributes: true });
-      updateZoom();
+
+      let zoomResetTimer = null;
+      const scheduleZoomAfterReset = () => {
+        if (zoomResetTimer) {
+          clearTimeout(zoomResetTimer);
+        }
+        zoomResetTimer = setTimeout(() => {
+          zoomResetTimer = null;
+          if (awaitingZoomReset) {
+            awaitingZoomReset = false;
+            calibrateBaseDprIfUnzoomed(true);
+            updateZoom();
+          }
+        }, 150);
+      };
+
+      resetZoomHandler = () => {
+        responsiveCanvasDetected = false;
+        lastAppliedZoomFactor = 1;
+        awaitingZoomReset = true;
+        resetWindowZoom();
+        scheduleZoomAfterReset();
+      };
+
+      canvasChangeDetector.observe(gameCanvas, {
+        attributes: true,
+        attributeFilter: ['style', 'width', 'height'],
+      });
+      if (gameDiv) {
+        canvasChangeDetector.observe(gameDiv, {
+          attributes: true,
+          attributeFilter: ['style'],
+        });
+      }
+
+      const initialSf = getScreenScaleFactor();
+      const initialDpr = window.devicePixelRatio;
+      const staleDprInFlight =
+        !hasForceScaleFlag &&
+        initialSf &&
+        typeof initialDpr === 'number' &&
+        Number.isFinite(initialDpr) &&
+        Math.abs(initialSf - initialDpr) > 0.05;
+
+      if (Math.abs(win.zoomLevel || 0) > ZOOM_EPSILON || staleDprInFlight) {
+        awaitingZoomReset = true;
+        resetWindowZoom();
+        scheduleZoomAfterReset();
+      } else {
+        calibrateBaseDprIfUnzoomed();
+        updateZoom();
+      }
     }
 
     const prepareEngine = async () => {
@@ -1536,8 +1891,13 @@ const msgpack = anyNW.global.msgpack;
 
     prepareEngine();
 
-    // @ts-ignore
-    nw.global.localStorage.setItem('success', 'true');
+    try {
+      // @ts-ignore
+      nw.global.localStorage?.setItem('success', 'true');
+    } catch {}
+    try {
+      anyNW.global.setProviderSuccess?.(true);
+    } catch {}
 
     if (nw.global.cacheLoader) {
       const prepareCacheLoader = async () => {
@@ -1762,8 +2122,8 @@ const msgpack = anyNW.global.msgpack;
     document.body.style.backgroundColor = '#000';
 
     function trySanitizeFrame() {
-      /** @type {HTMLCanvasElement?} */
-      const frame = document.querySelector('#game-iframe');
+      /** @type {HTMLElement?} */
+      const frame = document.querySelector('#game-iframe, #game_frame, iframe[role="application"]');
       if (frame) {
         frame.style.position = 'absolute';
         frame.style.top = '0';
@@ -1811,18 +2171,29 @@ const msgpack = anyNW.global.msgpack;
       } else if (ev.key === 'R' && ev.ctrlKey) {
         anyNW.App.clearCache();
         anyNW.Window.get(null).reload();
+      } else if (
+        ev.key === '0' &&
+        ev.ctrlKey &&
+        !checkRegex(window.location.href, anyNW?.global?.gameRegex)
+      ) {
+        ev.preventDefault();
+        resetWindowZoom();
       }
     };
     document.body.addEventListener('keydown', keydownHandler);
 
-    if (!anyNW?.global?.provider) return;
-
     const url = window.location.href;
-    if (url.startsWith('chrome-extension://')) return;
+    if (url.startsWith('chrome-extension://')) {
+      resetWindowZoom();
+      return;
+    }
+
+    if (!anyNW?.global?.provider) return;
 
     if (anyNW.global.wrapperRegex) {
       for (const regex of anyNW.global.wrapperRegex) {
         if (url.match(regex)) {
+          resetWindowZoom();
           processWrapperPage();
           return;
         }
@@ -1830,13 +2201,16 @@ const msgpack = anyNW.global.msgpack;
     }
 
     if (checkRegex(url, anyNW.global.loginRegex)) {
+      resetWindowZoom();
       processLoginPage();
       injectBackButton();
     } else if (checkRegex(url, anyNW.global.pageRegex)) {
+      resetWindowZoom();
       processWebGLPage();
     } else if (checkRegex(url, anyNW.global.gameRegex)) {
       processGamePage();
     } else {
+      resetWindowZoom();
       injectBackButton();
     }
   }

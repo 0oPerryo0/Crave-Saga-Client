@@ -9,8 +9,13 @@
   "product_string": "Crave Saga",
   "inject_js_end": "app/script.js",
   "node-remote": "<all_urls>",
+  "scripts": {
+    "lint:syntax": "node tests/check-syntax.js",
+    "test": "node tests/check-syntax.js && node tests/verify.test.js",
+    "test:nw": "node tests/nw-smoke.test.js"
+  },
   "devDependencies": {
-    "nwjs-types": "^1.0.0"
+    "@types/nw.js": "^0.115.0"
   },
   "window": {
     "resizable": true,
@@ -20,11 +25,14 @@
     "icon": "./app/icon.png"
   },
   "dependencies": {
-    "@msgpack/msgpack": "^3.0.0-beta2",
-    "decompress-response": "^7.0.0",
-    "luxon": "^3.4.4",
-    "mime-types": "^2.1.35",
+    "@msgpack/msgpack": "^3.1.3",
+    "luxon": "^3.7.2",
+    "mime-types": "^3.0.2",
     "node-notifier": "^10.0.1",
-    "proxy-agent": "^6.4.0"
+    "proxy-agent": "^6.5.0"
+  },
+  "overrides": {
+    "basic-ftp": "^6.2.6",
+    "uuid": "^11.1.1"
   }
 }
