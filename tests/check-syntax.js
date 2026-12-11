@@ -14,6 +14,7 @@ const jsFiles = [
   'tests/check-syntax.js',
   'tests/verify.test.js',
   'tests/nw-smoke.test.js',
+  '.github/scripts/patch-exe.js',
 ];
 
 for (const relPath of jsFiles) {

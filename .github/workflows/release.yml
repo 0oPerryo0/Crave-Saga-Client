@@ -1,0 +1,344 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.2.3)'
+        required: true
+        default: 'v0.2.3'
+        type: string
+      nwjs_version:
+        description: 'NW.js version to bundle (without leading v)'
+        required: false
+        default: '0.121.0'
+        type: string
+      prerelease:
+        description: 'Mark release as pre-release'
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: 'Create as draft release'
+        required: false
+        default: false
+        type: boolean
+      notes:
+        description: 'Optional custom release notes prepended above auto-generated notes'
+        required: false
+        default: ''
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - '.github/scripts/**'
+      - 'package.json'
+      - 'package-lock.json'
+
+permissions:
+  contents: read
+
+jobs:
+  build-win64:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_NWJS_VERSION: ${{ inputs.nwjs_version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG_NAME="$REF_NAME"
+            NWJS_VERSION="0.121.0"
+            if [[ "$TAG_NAME" == *-* ]]; then
+              IS_PRERELEASE="true"
+            else
+              IS_PRERELEASE="false"
+            fi
+            IS_DRAFT="false"
+            SHOULD_PUBLISH="true"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG_NAME="$INPUT_TAG"
+            NWJS_VERSION="${INPUT_NWJS_VERSION:-0.121.0}"
+            IS_PRERELEASE="${INPUT_PRERELEASE:-false}"
+            IS_DRAFT="${INPUT_DRAFT:-false}"
+            SHOULD_PUBLISH="true"
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            TAG_NAME="v0.0.0-pr"
+            NWJS_VERSION="0.121.0"
+            IS_PRERELEASE="false"
+            IS_DRAFT="false"
+            SHOULD_PUBLISH="false"
+          else
+            echo "Unsupported event: $EVENT_NAME" >&2
+            exit 1
+          fi
+
+          if [[ ! "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid release tag \"$TAG_NAME\"" >&2
+            exit 1
+          fi
+          if [[ ! "$NWJS_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid NW.js version \"$NWJS_VERSION\"" >&2
+            exit 1
+          fi
+
+          VERSION="${TAG_NAME#v}"
+          {
+            echo "tag_name=$TAG_NAME"
+            echo "version=$VERSION"
+            echo "nwjs_version=$NWJS_VERSION"
+            echo "is_prerelease=$IS_PRERELEASE"
+            echo "is_draft=$IS_DRAFT"
+            echo "should_publish=$SHOULD_PUBLISH"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run tests and audit
+        run: |
+          npm ci
+          npm audit --audit-level=moderate
+          npm test
+
+      - name: Cache NW.js Windows x64 archive
+        id: nwjs-win-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/nwjs-win-cache
+          key: nwjs-win-x64-v${{ steps.meta.outputs.nwjs_version }}
+
+      - name: Download and checksum-verify NW.js Windows x64
+        env:
+          NWJS_VERSION: ${{ steps.meta.outputs.nwjs_version }}
+          CACHE_HIT: ${{ steps.nwjs-win-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          CACHE_DIR="$RUNNER_TEMP/nwjs-win-cache"
+          ARCHIVE="nwjs-v${NWJS_VERSION}-win-x64.zip"
+          mkdir -p "$CACHE_DIR"
+          curl -fsSL --retry 3 "https://dl.nwjs.io/v${NWJS_VERSION}/SHASUMS256.txt" -o "$CACHE_DIR/SHASUMS256.txt"
+          if [ "$CACHE_HIT" != "true" ] || [ ! -f "$CACHE_DIR/$ARCHIVE" ]; then
+            curl -fsSL --retry 3 "https://dl.nwjs.io/v${NWJS_VERSION}/${ARCHIVE}" -o "$CACHE_DIR/$ARCHIVE"
+          fi
+          EXPECTED=$(grep -E "[[:space:]]${ARCHIVE}\$" "$CACHE_DIR/SHASUMS256.txt" | awk '{print $1}')
+          ACTUAL=$(sha256sum "$CACHE_DIR/$ARCHIVE" | awk '{print $1}')
+          if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
+            echo "SHA-256 verification failed for $ARCHIVE (expected=$EXPECTED actual=$ACTUAL)" >&2
+            exit 1
+          fi
+          echo "Verified $ARCHIVE SHA-256: $ACTUAL"
+
+      - name: Install PE resource editor tool
+        run: |
+          set -euo pipefail
+          TOOLS_DIR="$RUNNER_TEMP/release-tools"
+          rm -rf "$TOOLS_DIR"
+          mkdir -p "$TOOLS_DIR"
+          (cd "$TOOLS_DIR" && npm init -y >/dev/null && npm install --no-audit --no-fund resedit@3.1.1)
+
+      - name: Stage Windows x64 bundle
+        env:
+          NWJS_VERSION: ${{ steps.meta.outputs.nwjs_version }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          CACHE_DIR="$RUNNER_TEMP/nwjs-win-cache"
+          EXTRACT_DIR="$RUNNER_TEMP/release-extract"
+          STAGE="$RUNNER_TEMP/release-stage"
+          TOOLS_DIR="$RUNNER_TEMP/release-tools"
+
+          rm -rf "$EXTRACT_DIR" "$STAGE"
+          mkdir -p "$EXTRACT_DIR"
+          unzip -q "$CACHE_DIR/nwjs-v${NWJS_VERSION}-win-x64.zip" -d "$EXTRACT_DIR"
+          mv "$EXTRACT_DIR/nwjs-v${NWJS_VERSION}-win-x64" "$STAGE"
+          rm -rf "$EXTRACT_DIR"
+
+          mv "$STAGE/nw.exe" "$STAGE/CraveSaga.exe"
+          node .github/scripts/patch-exe.js "$STAGE/CraveSaga.exe" app/icon.ico "$VERSION" "$TOOLS_DIR"
+
+          cp -r app "$STAGE/app"
+          cp config.ini package.json package-lock.json "$STAGE/"
+          mkdir -p "$STAGE/cache"
+
+          (cd "$STAGE" && npm ci --omit=dev --no-bin-links --no-audit --no-fund)
+          rm -f "$STAGE/package-lock.json"
+          rm -rf "$STAGE/node_modules/.bin"
+          find "$STAGE/node_modules" -maxdepth 1 -type d -empty -delete
+
+          diff -rq app "$STAGE/app"
+          diff -q config.ini "$STAGE/config.ini"
+          diff -q package.json "$STAGE/package.json"
+          test ! -e "$STAGE/node_modules/@types"
+          test ! -e "$STAGE/.git"
+          test ! -e "$STAGE/tests"
+          test ! -e "$STAGE/.github"
+          test -f "$STAGE/node_modules/node-notifier/vendor/snoreToast/snoretoast-x64.exe"
+          echo "Stage directory checks passed"
+
+          STAGE_DIR="$STAGE" node -e '
+            const assert = require("assert");
+            const fs = require("fs");
+            const path = require("path");
+            const stage = process.env.STAGE_DIR;
+            const rootPkg = JSON.parse(fs.readFileSync(path.join(stage, "package.json"), "utf8"));
+            for (const dep of Object.keys(rootPkg.dependencies || {})) {
+              const pkgPath = path.join(stage, "node_modules", ...dep.split("/"), "package.json");
+              const depPkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+              assert.notStrictEqual(depPkg.type, "module", dep + " must not be ESM");
+              require(require.resolve(dep, { paths: [stage] }));
+            }
+            const nm = path.join(stage, "node_modules");
+            const esmOnly = [];
+            const checkPkg = (dir, name) => {
+              const pfile = path.join(dir, "package.json");
+              if (!fs.existsSync(pfile)) return;
+              const p = JSON.parse(fs.readFileSync(pfile, "utf8"));
+              if (p.type === "module") {
+                const hasCjs = !!(p.exports && (p.exports["."]?.require || p.exports["."]?.node?.require || p.main));
+                if (!hasCjs) esmOnly.push(name);
+              }
+            };
+            for (const ent of fs.readdirSync(nm, { withFileTypes: true })) {
+              if (!ent.isDirectory() || ent.name.startsWith(".")) continue;
+              if (ent.name.startsWith("@")) {
+                for (const sub of fs.readdirSync(path.join(nm, ent.name), { withFileTypes: true })) {
+                  if (sub.isDirectory()) checkPkg(path.join(nm, ent.name, sub.name), ent.name + "/" + sub.name);
+                }
+              } else {
+                checkPkg(path.join(nm, ent.name), ent.name);
+              }
+            }
+            assert.deepStrictEqual(esmOnly, [], "ESM-only packages found: " + esmOnly.join(", "));
+            console.log("Staged production dependencies verified OK");
+          '
+
+      - name: Package and verify CraveSaga-win64.zip
+        id: pkg
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/release-stage"
+          ZIP_PATH="$RUNNER_TEMP/CraveSaga-win64.zip"
+
+          SYMLINKS=$(find "$STAGE" -type l)
+          if [ -n "$SYMLINKS" ]; then
+            echo "Unexpected symlinks in stage:" >&2
+            echo "$SYMLINKS" >&2
+            exit 1
+          fi
+          rm -f "$ZIP_PATH"
+          (cd "$STAGE" && zip -r -q "$ZIP_PATH" .)
+          unzip -tq "$ZIP_PATH"
+
+          ZIP_PATH="$ZIP_PATH" python3 - <<'PY'
+          import os, zipfile
+
+          zp = os.environ["ZIP_PATH"]
+          with zipfile.ZipFile(zp) as z:
+              names = z.namelist()
+
+          top = sorted(set(n.split("/")[0] + ("/" if "/" in n else "") for n in names))
+          for req in [
+              "CraveSaga.exe",
+              "app/",
+              "cache/",
+              "config.ini",
+              "package.json",
+              "node_modules/",
+              "nw.dll",
+              "node.dll",
+              "locales/",
+          ]:
+              assert req in top, f"Missing top-level {req}"
+          for bad in ["package-lock.json", "nw.exe", "tests/", ".github/", ".git/"]:
+              assert bad not in top, f"Unexpected top-level {bad}"
+          assert not any("node_modules/@types/" in n for n in names), "Unexpected @types in zip"
+          print(f"Verified zip layout: {len(names)} entries, {os.path.getsize(zp)} bytes")
+          PY
+
+          ZIP_SHA256=$(sha256sum "$ZIP_PATH" | awk '{print $1}')
+          ZIP_SIZE=$(wc -c < "$ZIP_PATH")
+          {
+            echo "zip_path=$ZIP_PATH"
+            echo "zip_sha256=$ZIP_SHA256"
+            echo "zip_size=$ZIP_SIZE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          NWJS_VERSION: ${{ steps.meta.outputs.nwjs_version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          IS_DRAFT: ${{ steps.meta.outputs.is_draft }}
+          CUSTOM_NOTES: ${{ inputs.notes }}
+          ZIP_SHA256: ${{ steps.pkg.outputs.zip_sha256 }}
+          ZIP_PATH: ${{ steps.pkg.outputs.zip_path }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG_NAME already exists" >&2
+            exit 1
+          fi
+
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          : > "$NOTES_FILE"
+
+          if [ -n "${CUSTOM_NOTES:-}" ]; then
+            printf '%s\n\n' "$CUSTOM_NOTES" >> "$NOTES_FILE"
+          fi
+
+          GENERATED_NOTES=$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$TAG_NAME" \
+            -f target_commitish="$GITHUB_SHA" \
+            --jq .body || true)
+          if [ -n "$GENERATED_NOTES" ]; then
+            printf '%s\n\n' "$GENERATED_NOTES" >> "$NOTES_FILE"
+          fi
+
+          cat >> "$NOTES_FILE" <<EOF
+          ## Runtime & Usage
+
+          - Bundled runtime: **NW.js v${NWJS_VERSION}** (Windows x64)
+          - Download and extract \`CraveSaga-win64.zip\`, then run \`CraveSaga.exe\`.
+
+          ## Checksum
+
+          - \`CraveSaga-win64.zip\` SHA-256: \`${ZIP_SHA256}\`
+          EOF
+
+          FLAGS=(
+            --target "$GITHUB_SHA"
+            --title "Crave Saga Client ${TAG_NAME}"
+            --notes-file "$NOTES_FILE"
+          )
+          if [ "$IS_DRAFT" = "true" ]; then
+            FLAGS+=(--draft)
+          elif [ "$IS_PRERELEASE" = "true" ]; then
+            FLAGS+=(--prerelease)
+          else
+            FLAGS+=(--latest)
+          fi
+
+          gh release create "$TAG_NAME" "$ZIP_PATH" -R "$GITHUB_REPOSITORY" "${FLAGS[@]}"
+          gh release view "$TAG_NAME" -R "$GITHUB_REPOSITORY" \
+            --json tagName,name,url,isDraft,isPrerelease,assets
