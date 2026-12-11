@@ -181,13 +181,17 @@ jobs:
 
           (cd "$STAGE" && npm ci --omit=dev --no-audit --no-fund)
           rm -f "$STAGE/package-lock.json"
+          find "$STAGE/node_modules" -maxdepth 1 -type d -empty -delete
 
           diff -rq app "$STAGE/app"
           diff -q config.ini "$STAGE/config.ini"
           diff -q package.json "$STAGE/package.json"
           test ! -e "$STAGE/node_modules/@types"
-          test ! -e "$STAGE/.git" && test ! -e "$STAGE/tests" && test ! -e "$STAGE/.github"
+          test ! -e "$STAGE/.git"
+          test ! -e "$STAGE/tests"
+          test ! -e "$STAGE/.github"
           test -f "$STAGE/node_modules/node-notifier/vendor/snoreToast/snoretoast-x64.exe"
+          echo "Stage directory checks passed"
 
           STAGE_DIR="$STAGE" node -e '
             const assert = require("assert");
