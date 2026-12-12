@@ -11,7 +11,7 @@
   "node-remote": "<all_urls>",
   "scripts": {
     "lint:syntax": "node tests/check-syntax.js",
-    "test": "node tests/check-syntax.js && node tests/verify.test.js",
+    "test": "node tests/check-syntax.js && node tests/verify.test.js && node --test tests/provider-handoff.test.js",
     "test:nw": "node tests/nw-smoke.test.js"
   },
   "devDependencies": {
