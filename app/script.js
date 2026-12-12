@@ -175,81 +175,49 @@ const msgpack = anyNW.global.msgpack;
   }
 
   //=============================
-  // Cleanup Game Webpage (DMM and FANZA only)
-  //=============================
-  // Function to clean up the DOM and prepare for frame
-  function cleanupDOM() {
-    if(anyNW.global.provider == 'Crave Saga (DMM)' || anyNW.global.provider == 'Crave Saga X (FANZA GAMES)'){
-      // Force black background on all root elements
-      document.documentElement.style.cssText = 'background-color: #000 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important;';
-      document.body.style.cssText = 'background-color: #000 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important;';
-  
-      // Remove all existing content
-      const root = document.getElementById('root');
-      if (root) {
-        root.innerHTML = '';
-        root.style.cssText = 'background-color: #000 !important; margin: 0 !important; padding: 0 !important;';
-      }
-    }
-    else return;
-  }
-
-  //=============================
   // WebGL Page
   //=============================
-  // Updated WebGL page processing
   function processWebGLPage() {
-  // Find game frame with updated selectors
-  const iframe = document.querySelector('#game_frame, iframe[role="application"]');
-  
-  function checkFrame(iframe) {
-    if (!anyNW?.global?.provider) return false;
-    const url = iframe.src;
-    return checkRegex(url, anyNW.global.wrapperRegex) || checkRegex(url, anyNW.global.gameRegex);
-  }
+    const frameSelector = '#game_frame, iframe[role="application"]';
+    const start = Date.now();
+    let navigating = false;
 
-  function checkFrameAndSwitch(iframe) {
-    if (checkFrame(iframe)) {
-      // Stop any current page loading/processing
-      window.stop();
-      
-      // Clean up DOM first for DMM and FANZA
-      cleanupDOM();
-      
-      window.document.write(`<body style="background-color: #000;"></body>`);
-      
-      // Redirect to game frame URL
-      window.location.href = iframe.src;
-    }
-  }
-
-  let time = Date.now();
-
-  function trySwitchFrame() {
-    const iframes = document.querySelectorAll('#game_frame, iframe[role="application"]');
-    for (const iframe of iframes) {
-      if (iframe) {
-        iframe.onload = () => {
-          checkFrameAndSwitch(iframe);
-        };
-
-        try {
-          var iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
-          if (iframeDoc.readyState == 'complete') {
-            checkFrameAndSwitch(iframe);
-          }
-        } catch (e) {
-          // Handle cross-origin restrictions silently
-        }
+    function checkFrameAndSwitch(iframe) {
+      if (navigating || !anyNW?.global?.provider) return false;
+      const url = iframe.src;
+      if (!checkRegex(url, anyNW.global.wrapperRegex) && !checkRegex(url, anyNW.global.gameRegex)) {
+        return false;
       }
+
+      // The load handler and the readiness check can both see the same frame.
+      // Leave the provider document intact until the browser commits navigation.
+      navigating = true;
+      window.location.href = url;
+      return true;
     }
 
-    if (Date.now() - time > 5000) return;
-      requestAnimationFrame(trySwitchFrame);
+    function trySwitchFrame() {
+      if (navigating) return;
+      for (const iframe of document.querySelectorAll(frameSelector)) {
+        iframe.onload = () => checkFrameAndSwitch(iframe);
+
+        let ready = false;
+        try {
+          const iframeDoc = iframe.contentDocument || iframe.contentWindow?.document;
+          ready = iframeDoc?.readyState === 'complete';
+        } catch {
+          // The load handler still works when the document is cross-origin.
+        }
+
+        if (ready && checkFrameAndSwitch(iframe)) return;
+      }
+
+      if (Date.now() - start <= 5000) requestAnimationFrame(trySwitchFrame);
     }
 
-  trySwitchFrame();
-}
+    trySwitchFrame();
+  }
+
   //=============================
   // Render Control
   //=============================
