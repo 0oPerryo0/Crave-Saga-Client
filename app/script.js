@@ -1076,12 +1076,23 @@ const msgpack = anyNW.global.msgpack;
       }
     });
 
+    // Keep a user's 100% override across game reopens, without changing other providers.
+    const manualZoomProviders = (anyNW.global.manualZoomProviders ??= new Set());
+    const zoomProvider = anyNW.global.provider;
+    const isAutoFitEnabled = () => !manualZoomProviders.has(zoomProvider);
     let resetZoomHandler = () => resetWindowZoom();
+    let autoFitZoomHandler;
     const resetZoomItem = itemMod('ctrl', '0', 'Reset zoom', () => resetZoomHandler());
+    const autoFitZoomItem = new anyNW.MenuItem({
+      label: 'Auto-fit to window',
+      enabled: Boolean(gameCanvas),
+      click: () => autoFitZoomHandler?.(),
+    });
 
     const dataMenu = new anyNW.Menu();
     dataMenu.append(reloadItem);
     dataMenu.append(resetZoomItem);
+    dataMenu.append(autoFitZoomItem);
     dataMenu.append(separator);
     dataMenu.append(clearCacheItem);
     dataMenu.append(logoutItem);
@@ -1520,7 +1531,7 @@ const msgpack = anyNW.global.msgpack;
       };
 
       const updateZoom = () => {
-        if (awaitingZoomReset) return;
+        if (!isAutoFitEnabled() || awaitingZoomReset) return;
 
         if (responsiveCanvasDetected) {
           if (Math.abs(win.zoomLevel || 0) > ZOOM_EPSILON) {
@@ -1608,6 +1619,7 @@ const msgpack = anyNW.global.msgpack;
         const appliedZoomLevel = Math.log(appliedZoom) / LOG_ZOOM_BASE;
         const slackTolerance = Math.max(2, 1 / appliedZoom + 1);
         const alreadyOptimal =
+          appliedZoom < MAX_ZOOM_FACTOR - ZOOM_EPSILON &&
           Math.abs((win.zoomLevel || 0) - appliedZoomLevel) <= ZOOM_EPSILON &&
           window.innerWidth >= gameWidth &&
           window.innerHeight >= gameHeight &&
@@ -1628,6 +1640,17 @@ const msgpack = anyNW.global.msgpack;
         const safeHeight = unzoomedHeight > 2 ? unzoomedHeight - 1 : unzoomedHeight;
         const rawZoom = Math.min(safeWidth / gameWidth, safeHeight / gameHeight);
         if (!Number.isFinite(rawZoom) || rawZoom <= 0) return;
+
+        // Extreme ratios can come from a tiny placeholder canvas during layout.
+        // Keep the last safe zoom and retry when its dimensions or the window change.
+        if (rawZoom >= MAX_ZOOM_FACTOR) {
+          if ((win.zoomLevel || 0) >= MAX_ZOOM_LEVEL - ZOOM_EPSILON) {
+            lastAppliedZoomFactor = 1;
+            resetWindowZoom();
+            if (gameDiv) gameDiv.style.top = '0px';
+          }
+          return;
+        }
 
         const clampedZoom = clamp(rawZoom, MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
         const targetZoomLevel = clamp(
@@ -1736,8 +1759,21 @@ const msgpack = anyNW.global.msgpack;
       };
 
       resetZoomHandler = () => {
+        manualZoomProviders.add(zoomProvider);
+        awaitingZoomReset = false;
+        if (zoomResetTimer !== null) {
+          clearTimeout(zoomResetTimer);
+          zoomResetTimer = null;
+        }
+        resetWindowZoom();
+        if (gameDiv) gameDiv.style.top = '0px';
+      };
+
+      autoFitZoomHandler = () => {
+        manualZoomProviders.delete(zoomProvider);
         responsiveCanvasDetected = false;
         lastAppliedZoomFactor = 1;
+        lastFixedCanvasSize = null;
         awaitingZoomReset = true;
         resetWindowZoom();
         scheduleZoomAfterReset();
@@ -1763,7 +1799,9 @@ const msgpack = anyNW.global.msgpack;
         Number.isFinite(initialDpr) &&
         Math.abs(initialSf - initialDpr) > 0.05;
 
-      if (Math.abs(win.zoomLevel || 0) > ZOOM_EPSILON || staleDprInFlight) {
+      if (!isAutoFitEnabled()) {
+        resetWindowZoom();
+      } else if (Math.abs(win.zoomLevel || 0) > ZOOM_EPSILON || staleDprInFlight) {
         awaitingZoomReset = true;
         resetWindowZoom();
         scheduleZoomAfterReset();

@@ -233,6 +233,8 @@ function createSimulation(options = {}) {
     asyncDelayMs = 15,
     hasChromeTabs = true,
     onNavigate = null,
+    provider = 'Crave Saga (DMM)',
+    manualZoomProviders,
   } = options;
 
   let currentUnzoomedW = unzoomedWidth;
@@ -386,7 +388,8 @@ function createSimulation(options = {}) {
   };
 
   const nwGlobal = {
-    provider: 'Crave Saga (DMM)',
+    provider,
+    manualZoomProviders,
     loginRegex: /service\/login/,
     pageRegex: /(play|game)\/cravesaga/,
     wrapperRegex: [/osapi\.(?:[a-z0-9-]+\.)*dmm\.com/i],
@@ -784,7 +787,11 @@ async function testZoomScenarios() {
     sRatchet.gameCanvas.style.height = '400px';
     sRatchet.dispatchBody('keydown', { key: '0', ctrlKey: true, preventDefault: () => {} });
     await sRatchet.settle(220);
-    assert.ok(sRatchet.getZoomFactor() > 1.4, 'Ctrl+0 should re-enable zoom scaling');
+    assert.strictEqual(sRatchet.getZoomFactor(), 1, 'Ctrl+0 must hold 100%');
+    const dataMenu = sRatchet.nwGlobal.engine.menu.items.find(i => i.label === 'Data').submenu;
+    dataMenu.items.find(i => i.label === 'Auto-fit to window').click();
+    await sRatchet.settle(220);
+    assert.ok(sRatchet.getZoomFactor() > 1.4, 'Auto-fit must restore zoom scaling');
   }
   console.log('   [9/10] Responsive canvas ratchet breaker & Ctrl+0 reset OK');
 
@@ -825,6 +832,48 @@ async function testZoomScenarios() {
     assert.ok(navigatedTo && navigatedTo.includes('reselect=1'));
   }
   console.log('   [10/10] Non-game routes & changeProvider zoom reset OK');
+
+  {
+    const windowSize = { unzoomedWidth: 1280, unzoomedHeight: 900 };
+    const s = createSimulation(windowSize);
+    await s.settle(200);
+    assert.ok(s.getZoomFactor() > 1.2);
+    const dataMenu = s.nwGlobal.engine.menu.items.find(i => i.label === 'Data').submenu;
+    dataMenu.items.find(i => i.label === 'Reset zoom').click();
+    s.gameCanvas.style.width = '160px';
+    s.gameCanvas.style.height = '120px';
+    s.setWindowSize(1360, 960);
+    await s.settle(250);
+    assert.strictEqual(s.getZoomFactor(), 1, 'Reset must hold after reflow and resize');
+    assert.strictEqual(s.gameDiv.style.top, '0px');
+
+    const manualZoomProviders = s.nwGlobal.manualZoomProviders;
+    const reopened = createSimulation({ ...windowSize, manualZoomProviders, initialZoomLevel: 3 });
+    const fanza = createSimulation({
+      ...windowSize, manualZoomProviders, provider: 'Crave Saga X (FANZA GAMES)',
+    });
+    await reopened.settle(250);
+    assert.strictEqual(reopened.getZoomFactor(), 1, 'Reset must hold after reopening DMM');
+    assert.ok(fanza.getZoomFactor() > 1.2, 'Other providers must keep automatic scaling');
+    const reopenedData = reopened.nwGlobal.engine.menu.items.find(i => i.label === 'Data').submenu;
+    reopenedData.items.find(i => i.label === 'Auto-fit to window').click();
+    await reopened.settle(250);
+    assert.ok(reopened.getZoomFactor() > 1.2, 'Explicit Auto-fit must clear the override');
+  }
+  console.log('   Reset and Auto-fit menus, game reopen, and provider isolation OK');
+
+  {
+    const s = createSimulation({
+      unzoomedWidth: 1280, unzoomedHeight: 900, canvasWidth: '160px', canvasHeight: '120px',
+    });
+    await s.settle(250);
+    assert.strictEqual(s.getZoomFactor(), 1, 'Tiny canvas must not trigger 500% zoom');
+    s.gameCanvas.style.width = '375px';
+    s.gameCanvas.style.height = '667px';
+    await s.settle(250);
+    assert.ok(s.getZoomFactor() > 1.2 && s.getZoomFactor() < 2, 'Recover from tiny layout');
+  }
+  console.log('   Tiny placeholder canvas and recovery OK');
 }
 
 (async () => {
