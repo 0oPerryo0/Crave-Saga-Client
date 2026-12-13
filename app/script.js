@@ -961,7 +961,26 @@ const msgpack = anyNW.global.msgpack;
     // Context menu
     const menu = new anyNW.Menu();
     const separator = new anyNW.MenuItem({ type: 'separator' });
-    const fullscreenItem = checkbox('f', 'Fullscreen', () => win.toggleFullscreen());
+    const toggleFullscreen = () => {
+      if (!anyNW.global.windowSizeLocked) win.toggleFullscreen();
+    };
+    const fullscreenItem = checkbox('f', 'Fullscreen', toggleFullscreen);
+    const lockWindowSizeItem = checkbox(null, 'Lock window size', () => {
+      if (!win.isFullscreen) {
+        const locked = !anyNW.global.windowSizeLocked;
+        win.setResizable(!locked);
+        anyNW.global.windowSizeLocked = locked;
+      }
+      syncWindowMenu();
+    });
+    const syncWindowMenu = () => {
+      const locked = anyNW.global.windowSizeLocked === true;
+      lockWindowSizeItem.checked = locked;
+      lockWindowSizeItem.enabled = !win.isFullscreen;
+      fullscreenItem.checked = !!win.isFullscreen;
+      fullscreenItem.enabled = !locked;
+    };
+    syncWindowMenu();
     const alwaysOnTopItem = checkbox(null, 'Always on top', () =>
       win.setAlwaysOnTop(alwaysOnTopItem.checked)
     );
@@ -1111,6 +1130,7 @@ const msgpack = anyNW.global.msgpack;
     menu.append(statusMenuItem);
     menu.append(separator);
     menu.append(fullscreenItem);
+    menu.append(lockWindowSizeItem);
     menu.append(blackoutItem);
     menu.append(frameRateItem);
     menu.append(alwaysOnTopItem);
@@ -1144,12 +1164,8 @@ const msgpack = anyNW.global.msgpack;
       anyNW.global.tray.menu = trayMenu;
     }
 
-    win.on('enter-fullscreen', () => {
-      fullscreenItem.checked = true;
-    });
-    win.on('restore', () => {
-      fullscreenItem.checked = win.isFullscreen;
-    });
+    win.on('enter-fullscreen', syncWindowMenu);
+    win.on('restore', syncWindowMenu);
 
     setupRoutineChecker(status => {
       const statusString = status.join(' | ');
@@ -1348,7 +1364,7 @@ const msgpack = anyNW.global.msgpack;
 
     const keydownHandler = ev => {
       if (ev.key === 'f') {
-        win.toggleFullscreen();
+        toggleFullscreen();
       } else if (ev.key === 'b') {
         blackoutItem.checked = !blackoutItem.checked;
         blackout();

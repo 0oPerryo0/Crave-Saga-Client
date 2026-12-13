@@ -235,6 +235,8 @@ function createSimulation(options = {}) {
     onNavigate = null,
     provider = 'Crave Saga (DMM)',
     manualZoomProviders,
+    windowSizeLocked,
+    fullscreen = false,
   } = options;
 
   let currentUnzoomedW = unzoomedWidth;
@@ -356,6 +358,7 @@ function createSimulation(options = {}) {
     stop: () => {},
   };
 
+  const windowEvents = new Map();
   const winObj = {
     get x() {
       return winX;
@@ -379,17 +382,20 @@ function createSimulation(options = {}) {
       scheduleBlinkCommit();
     },
     cWindow: { tabs: [{ id: 1 }] },
-    isFullscreen: false,
+    isFullscreen: fullscreen,
+    resizable: !windowSizeLocked,
     window: windowObj,
-    on: () => {},
+    on: (type, fn) => windowEvents.set(type, fn),
     reload: () => {},
-    toggleFullscreen: () => {},
+    toggleFullscreen() { this.isFullscreen = !this.isFullscreen; },
+    setResizable(value) { this.resizable = value; },
     setAlwaysOnTop: () => {},
   };
 
   const nwGlobal = {
     provider,
     manualZoomProviders,
+    windowSizeLocked,
     loginRegex: /service\/login/,
     pageRegex: /(play|game)\/cravesaga/,
     wrapperRegex: [/osapi\.(?:[a-z0-9-]+\.)*dmm\.com/i],
@@ -541,6 +547,7 @@ function createSimulation(options = {}) {
   return {
     sandbox,
     winObj,
+    windowEvents,
     windowObj,
     gameCanvas,
     gameDiv,
@@ -874,6 +881,46 @@ async function testZoomScenarios() {
     assert.ok(s.getZoomFactor() > 1.2 && s.getZoomFactor() < 2, 'Recover from tiny layout');
   }
   console.log('   Tiny placeholder canvas and recovery OK');
+
+  {
+    const options = { unzoomedWidth: 900, unzoomedHeight: 700 };
+    const simulation = createSimulation(options);
+    const { winObj, nwGlobal } = simulation;
+    const menuItems = sim => sim.nwGlobal.engine.menu.items;
+    const lockItem = sim => menuItems(sim).find(i => i.label === 'Lock window size');
+    const fullscreenItem = menuItems(simulation).find(i => i.label === 'Fullscreen');
+    assert.ok(lockItem(simulation), 'Window size lock must appear in the game menu');
+    assert.equal(lockItem(simulation).checked, false);
+    const bounds = [winObj.width, winObj.height];
+    const zoom = winObj.zoomLevel;
+    lockItem(simulation).click();
+    assert.equal(winObj.resizable, false);
+    assert.equal(lockItem(simulation).checked, true);
+    assert.deepEqual([winObj.width, winObj.height], bounds);
+    assert.equal(winObj.zoomLevel, zoom);
+    assert.equal(fullscreenItem.enabled, false);
+    simulation.dispatchBody('keydown', { key: 'f' });
+    assert.equal(winObj.isFullscreen, false);
+    fullscreenItem.click();
+    assert.equal(winObj.isFullscreen, false);
+
+    const reopened = createSimulation({ ...options, windowSizeLocked: nwGlobal.windowSizeLocked });
+    assert.equal(lockItem(reopened).checked, true, 'A new game page must reflect the same window lock');
+    lockItem(reopened).click();
+    assert.equal(reopened.winObj.resizable, true);
+    assert.equal(lockItem(reopened).checked, false);
+    reopened.dispatchBody('keydown', { key: 'f' });
+    assert.equal(reopened.winObj.isFullscreen, true);
+
+    const full = createSimulation({ ...options, fullscreen: true });
+    assert.equal(lockItem(full).enabled, false);
+    lockItem(full).click();
+    assert.equal(full.winObj.resizable, true, 'Fullscreen cannot be locked as a window size');
+    full.winObj.isFullscreen = false;
+    full.windowEvents.get('restore')();
+    assert.equal(lockItem(full).enabled, true);
+  }
+  console.log('   Window size lock, navigation, fullscreen and unlock OK');
 }
 
 (async () => {
