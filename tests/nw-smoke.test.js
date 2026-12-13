@@ -289,6 +289,23 @@ async function waitForTarget(cdpPort, predicate, timeoutMs = 20000) {
       `Expected self-heal from 500% to ~1.8-2.0x, got ${healedState.zoomFactor}`
     );
 
+    const windowLockState = await cdp.eval(`(() => {
+      const win = nw.Window.get();
+      const bounds = [win.width, win.height, win.zoomLevel];
+      const menu = nw.global.engine.menu.items;
+      const lock = menu.find(item => item.label === 'Lock window size');
+      const fullscreen = menu.find(item => item.label === 'Fullscreen');
+      lock.click();
+      const locked = [lock.checked, fullscreen.enabled, nw.global.windowSizeLocked];
+      const lockedBounds = [win.width, win.height, win.zoomLevel];
+      lock.click();
+      return { bounds, locked, lockedBounds, unlocked: [lock.checked, fullscreen.enabled] };
+    })()`);
+    assert.deepStrictEqual(windowLockState.locked, [true, false, true]);
+    assert.deepStrictEqual(windowLockState.lockedBounds, windowLockState.bounds);
+    assert.deepStrictEqual(windowLockState.unlocked, [false, true]);
+    console.log('Window size menu lock/unlock in NW.js:', windowLockState);
+
     assert.strictEqual(
       cdp.exceptions.length,
       0,
