@@ -209,6 +209,25 @@ async function waitForTarget(cdpPort, predicate, timeoutMs = 20000) {
     assert.strictEqual(bootState.hasMsgpack, true, 'msgpack.decode must be a function');
     assert.strictEqual(bootState.zoomLevel, 0, 'selector.html zoomLevel must be 0');
 
+    // Exercise NW.js's real cookie store in the disposable smoke-test profile.
+    const cookieChecks = await cdp.eval(`(async () => {
+      const cookies = nw.Window.get().cookies;
+      const controller = nw.global.regionCookie;
+      const results = [];
+      for (const [provider, domain] of [['dmm', 'dmm.com'], ['fanza', 'dmm.co.jp']]) {
+        const read = () => new Promise(resolve => cookies.getAll({
+          domain, name: 'ckcy_remedied_check'
+        }, resolve));
+        await controller.start(cookies, true, provider);
+        results.push((await read()).some(c => c.value === 'ec_mrnhbtk'));
+        await controller.start(cookies, false, provider);
+        results.push((await read()).length === 0);
+      }
+      controller.stop();
+      return results;
+    })()`);
+    assert.deepStrictEqual(cookieChecks, [true, true, true, true], 'DMM and FANZA cookie setup and cleanup');
+
     const proxyProbe = await httpGet(`http://localhost:${bootState.proxyPort}/resources/test`);
     assert.strictEqual(
       proxyProbe.statusCode,

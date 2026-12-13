@@ -147,6 +147,7 @@
       } catch {}
 
       nw.global.selector = window.location.href;
+      nw.global.regionCookie.stop();
       nw.global.localStorage = localStorage;
 
       const url = new URL(window.location.href);
@@ -295,6 +296,13 @@
         window.location.href = nw.global.entryUrl;
       }
 
+      async function openDmmGame(provider) {
+        const entry = nw.global.entryUrl;
+        const enabled = nw.global.config[provider + 'RegionCookie'] !== false;
+        await nw.global.regionCookie.start(nw.Window.get().cookies, enabled, provider);
+        if (nw.global.entryUrl === entry) window.location.href = entry;
+      }
+
       function dmm() {
         nw.global.provider = 'Crave Saga (DMM)';
         nw.global.loginRegex = /service\/login/;
@@ -309,7 +317,7 @@
         nw.global.langs = null;
         localStorage.setItem('defaultProvider', 'dmm');
         resetProviderSuccess();
-        window.location.href = nw.global.entryUrl;
+        return openDmmGame('dmm');
       }
 
       function fanza() {
@@ -326,7 +334,7 @@
         nw.global.langs = null;
         localStorage.setItem('defaultProvider', 'fanza');
         resetProviderSuccess();
-        window.location.href = nw.global.entryUrl;
+        return openDmmGame('fanza');
       }
 
       var provider = reselect ? null : localStorage.getItem('defaultProvider');

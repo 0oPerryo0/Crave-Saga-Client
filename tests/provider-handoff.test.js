@@ -86,7 +86,7 @@ const selectorHtml = fs.readFileSync(path.join(__dirname, '../app/selector.html'
 const selectorScript = selectorHtml.match(/<script>([\s\S]*?)<\/script>/)[1];
 
 function selectProvider(options = {}) {
-  const globals = {};
+  const globals = { regionCookie: { stop() {} } };
   const storage = new Map();
   const context = vm.createContext({
     URL,
@@ -147,4 +147,38 @@ test('switching from Johren to EROLABS clears the previous provider wrapper', ()
   const selector = selectProvider();
   assert.ok(selector.choose('johrenSfw').wrapperRegex.length);
   assert.equal(selector.choose('erolabs').wrapperRegex, null);
+});
+
+for (const [provider, destination] of [
+  ['fanza', 'https://play.games.dmm.co.jp/game/cravesagax'],
+  ['dmm', 'https://play.games.dmm.com/game/cravesaga/'],
+]) test(provider + ' waits for the region cookie before navigating', async () => {
+  const window = { location: { href: 'chrome-extension://app/app/selector.html?reselect=1' } };
+  const cookies = {};
+  let finish;
+  const regionCookie = {
+    stop() {},
+    start(store, enabled, selected) {
+      assert.equal(selected, provider);
+      assert.equal(store, cookies);
+      assert.equal(enabled, true);
+      return new Promise(resolve => { finish = resolve; });
+    },
+  };
+  const context = vm.createContext({
+    URL, window,
+    nw: {
+      global: { regionCookie, config: {} },
+      Window: { get: () => ({ cookies }) },
+      Menu: class { append() {} }, MenuItem: class {},
+    },
+    document: { querySelector: () => ({ addEventListener() {} }) },
+    localStorage: { getItem() {}, setItem() {}, removeItem() {} },
+  });
+  vm.runInContext(selectorScript, context);
+  const navigation = context[provider]();
+  assert.match(window.location.href, /^chrome-extension:/);
+  finish();
+  await navigation;
+  assert.equal(window.location.href, destination);
 });

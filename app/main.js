@@ -88,6 +88,9 @@ async function init() {
   }
 
   anyGlobal.config = config;
+  const { createRegionController } = require(path.join(path.dirname(iniPath), 'region-cookie'));
+  const api = globalThis.chrome;
+  anyGlobal.regionCookie = createRegionController(api?.webRequest, api?.runtime, api?.cookies);
 
   const providerStateFile = path.join(nw.App.dataPath, 'provider-success.flag');
   anyGlobal.getProviderSuccess = () => {
